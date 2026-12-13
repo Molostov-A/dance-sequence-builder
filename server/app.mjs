@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { openStore, consumeRate, saveDocument, createPasswordUser } from './store.mjs';
 import { validateDocument } from './validation.mjs';
+import { isAdmin, listUsers, issuePasswordReset, findPasswordReset, applyPasswordReset } from './admin.mjs';
 import { randomToken, tokenHash, sameToken, normalizeEmail, validEmail, codeHash, makeCode,
   findOrCreateEmailUser, googleUser, createMailer, createGoogleVerifier,
   normalizeNickname, normalizePassword, hashPassword, verifyPassword } from './auth.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (status, message, code) => Object.assign(new Error(message), { status, code });
-const publicUser = user => ({ id: user.id, email: user.email, name: user.name });
 
 function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -62,6 +62,10 @@ export async function createApp(config, dependencies = {}) {
   const verifyGoogle = dependencies.verifyGoogle || (providers.google ? await createGoogleVerifier(config) : null);
   const googleFetch = dependencies.googleFetch || fetch;
 
+  function publicUser(user) {
+    const id = user.user_id || user.id;
+    return { id, email: user.email, name: user.name, ...(isAdmin(db, id) ? { isAdmin: true } : {}) };
+  }
   function session(req) {
     const token = requestToken(req);
     if (!token) return null;
@@ -75,6 +79,11 @@ export async function createApp(config, dependencies = {}) {
     if (mutation && (!req.headers['x-csrf-token'] || !sameToken(req.headers['x-csrf-token'], current.csrf))) {
       throw fail(403, 'Обновите страницу и повторите действие.', 'csrf');
     }
+    return current;
+  }
+  function requireAdmin(req) {
+    const current = requireSession(req, req.method !== 'GET');
+    if (!isAdmin(db, current.user_id)) throw fail(403, 'Нужны права администратора.', 'admin_required');
     return current;
   }
   function newSession(req, res, user) {
@@ -96,22 +105,34 @@ export async function createApp(config, dependencies = {}) {
   }
 
   let pendingPasswords = 0;
-  async function authenticatePassword(req, registering) {
-    rate((registering ? 'register-ip:' : 'login-ip:') + ipKey(req), registering ? 10 : 60);
+  async function withPasswordSlot(task) {
+    // Ограничиваем число одновременных scrypt и очередь задач на VPS.
+    if (pendingPasswords >= 4) throw fail(429, 'Сервер занят. Попробуйте чуть позже.');
+    pendingPasswords++;
+    try { return await task(); } finally { pendingPasswords--; }
+  }
+  async function authenticatePassword(req, action) {
+    const registering = action === 'register', resetting = action === 'reset-password';
+    rate(action + '-ip:' + ipKey(req), registering ? 10 : 60);
     const input = await readJson(req, 2048);
     const name = normalizeNickname(input.nickname), password = normalizePassword(input.password);
     const key = name.toLowerCase();
     const invalid = () => fail(401, 'Неверный ник или пароль.', 'invalid_credentials');
-    if (registering) {
+    if (registering || resetting) {
       if (!name) throw fail(400, 'Ник должен содержать от 3 до 32 символов. Используйте русские или латинские буквы, цифры, дефис и подчёркивание.');
       if (!password) throw fail(400, 'Введите пароль длиной от 15 до 128 символов.');
       if (password.toLowerCase() === key || /^(.)\1+$/u.test(password)) throw fail(400, 'Придумайте более надёжный пароль.');
     } else if (!name || !password) throw invalid();
 
-    // Ограничиваем число одновременных scrypt и очередь задач на VPS.
-    if (pendingPasswords >= 4) throw fail(429, 'Сервер занят. Попробуйте чуть позже.');
-    pendingPasswords++;
-    try {
+    return withPasswordSlot(async () => {
+      if (resetting) {
+        const digest = tokenHash(typeof input.code === 'string' ? input.code.trim() : '');
+        const badCode = () => fail(400, 'Проверьте ник и код сброса. Возможно, срок действия кода истёк.');
+        if (!findPasswordReset(db, key, digest, now())) throw badCode();
+        const hash = await hashPassword(password);
+        if (!applyPasswordReset(db, key, digest, hash, now())) throw badCode();
+        return null;
+      }
       if (registering) {
         const user = { id: randomUUID(), name, email: null };
         const hash = await hashPassword(password);
@@ -122,10 +143,30 @@ export async function createApp(config, dependencies = {}) {
       rate(limit, 10);
       const user = db.prepare(`SELECT u.id,u.name,u.email,p.password_hash FROM password_logins p
         JOIN users u ON u.id=p.user_id WHERE p.nickname_key=?`).get(key);
-      if (!await verifyPassword(password, user?.password_hash)) throw invalid();
+      if (!await verifyPassword(password, user?.password_hash)
+        || !db.prepare('SELECT 1 FROM password_logins WHERE user_id=? AND password_hash=?').get(user.id, user.password_hash)) throw invalid();
       db.prepare('DELETE FROM rate_limits WHERE key=?').run(limit);
       return user;
-    } finally { pendingPasswords--; }
+    });
+  }
+
+  async function adminReset(req) {
+    const admin = requireAdmin(req);
+    rate('admin-reset:' + admin.user_id, 30);
+    const { userId, adminPassword } = await readJson(req, 2048);
+    if (typeof userId !== 'string' || userId.length !== 36) throw fail(400, 'Выберите пользователя.');
+    const password = normalizePassword(adminPassword);
+    const limit = 'admin-confirm:' + admin.user_id;
+    rate(limit, 5);
+    const row = db.prepare('SELECT password_hash FROM password_logins WHERE user_id=?').get(admin.user_id);
+    if (!password || !await withPasswordSlot(() => verifyPassword(password, row?.password_hash))) {
+      throw fail(403, 'Проверьте пароль администратора.', 'incorrect_password');
+    }
+    requireAdmin(req);
+    db.prepare('DELETE FROM rate_limits WHERE key=?').run(limit);
+    const result = issuePasswordReset(db, admin.user_id, userId, now());
+    if (!result) throw fail(400, 'Для этого аккаунта сброс пароля недоступен.');
+    return result;
   }
 
   const server = http.createServer(async (req, res) => {
@@ -154,12 +195,21 @@ export async function createApp(config, dependencies = {}) {
         if (req.method === 'GET' && url.pathname === '/api/health') { json(res, 200, { ok: true, revision: config.revision }); return; }
         if (req.method === 'GET' && url.pathname === '/api/session') {
           const current = session(req);
-          json(res, 200, { user: current ? { id: current.user_id, email: current.email, name: current.name } : null,
+          json(res, 200, { user: current ? publicUser(current) : null,
             csrf: current?.csrf || null, providers }); return;
         }
-        if (req.method === 'POST' && ['/api/auth/register', '/api/auth/login'].includes(url.pathname)) {
-          const user = await authenticatePassword(req, url.pathname === '/api/auth/register');
-          json(res, 200, newSession(req, res, user)); return;
+        if (req.method === 'GET' && url.pathname === '/api/admin/users') {
+          requireAdmin(req);
+          const query = url.searchParams.get('q') || '', page = Number(url.searchParams.get('page') || 1);
+          if (query.length > 254 || !Number.isSafeInteger(page) || page < 1) throw fail(400, 'Проверьте параметры поиска.');
+          json(res, 200, listUsers(db, query, page)); return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/admin/password-reset') {
+          json(res, 200, await adminReset(req)); return;
+        }
+        if (req.method === 'POST' && ['/api/auth/register', '/api/auth/login', '/api/auth/reset-password'].includes(url.pathname)) {
+          const user = await authenticatePassword(req, url.pathname.split('/').at(-1));
+          json(res, 200, user ? newSession(req, res, user) : { ok: true }); return;
         }
         if (req.method === 'POST' && url.pathname === '/api/auth/email/start') {
           if (!providers.email) throw fail(503, 'Вход по почте пока не настроен.');
@@ -272,6 +322,7 @@ export async function createApp(config, dependencies = {}) {
           if (req.method === 'PUT') {
             rate('save:' + current.user_id, 120, 60000);
             const input = await readJson(req, config.maxBody);
+            requireSession(req, true);
             if (!Number.isSafeInteger(input.revision) || input.revision < 0) throw fail(400, 'Некорректная версия данных.');
             let body;
             try { body = validateDocument(input.data); }
@@ -300,7 +351,7 @@ export async function createApp(config, dependencies = {}) {
   });
   server.requestTimeout = 30000; server.headersTimeout = 10000;
   const cleanup = setInterval(() => {
-    for (const table of ['sessions', 'email_codes', 'oauth_flows', 'login_tickets']) db.prepare(`DELETE FROM ${table} WHERE expires_at<=?`).run(now());
+    for (const table of ['sessions', 'email_codes', 'oauth_flows', 'login_tickets', 'password_resets']) db.prepare(`DELETE FROM ${table} WHERE expires_at<=?`).run(now());
     db.prepare('DELETE FROM rate_limits WHERE resets_at<=?').run(now());
   }, 600000);
   cleanup.unref();

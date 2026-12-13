@@ -31,7 +31,7 @@ constants.js → state.js → beat.js → movements.js → preps.js → picker.j
 → nodes.js → path.js
 → layout.js → treePins.js → form.js → tree.js → treeSearch.js → libraryMerge.js → combos.js → comboFolders.js → exports.js → panels.js
 → pan.js → generator.js → dictionary.js → media.js → mentions.js
-→ sync.js → drive.js → account.js → app.js (инициализация)
+→ sync.js → drive.js → account.js → admin.js → app.js (инициализация)
 ```
 
 `js/pan.js` — единственный модуль, обёрнутый в IIFE. Остальные — plain global.
@@ -367,6 +367,8 @@ movement.name = conceptTextFromSegments(movement.nameSegments) // произво
 - Есть резервный путь: если автоскачивание не сработало, показывается модальное окно `#exportModal` с текстом для ручного копирования.
 
 ## Облачная связь
+
+Права администратора выдаёт владелец сервера через `server/manage-admin.mjs` по ID аккаунта (см. SERVER_SETUP.md). Каждая операция `/api/admin/` требует проверки роли в SQLite и сессии, выдача кода также требует CSRF и пароль администратора. `js/admin.js` очищает диалог при закрытии и смене аккаунта. Код хранится на сервере в виде хеша, в течение 30 минут его можно однократно применить через `POST /api/auth/reset-password`. Смена пароля и завершение старых сессий происходят в одной транзакции. Не добавлять коды и список пользователей в state, логи и экспорт.
 
 Регистрация и вход по нику работают без SMTP и Google через `POST /api/auth/register` и `POST /api/auth/login`. У таких аккаунтов `users.email` равен NULL, `users.name` хранит ник в исходном регистре. Уникальность обеспечивает `password_logins.nickname_key` после приведения к NFC и нижнему регистру в JS. Пароль обрабатывается асинхронным scrypt с индивидуальной солью. Реквизиты входа не входят в библиотеку, экспорт или кэш приложения. Аккаунты Google и почты не объединять по совпадению имени с ником.
 

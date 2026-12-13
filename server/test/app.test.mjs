@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createApp } from '../app.mjs';
 import { readConfig } from '../config.mjs';
 import { openStore } from '../store.mjs';
+import { setAdmin } from '../admin.mjs';
 
 function data(name = 'База') {
   return { movements: [{ id: 1, name }], roots: [1], nodeOrder: [1],
@@ -39,6 +40,82 @@ async function fixture(t, options = {}) {
   }
   return { request, login, db, mail, tokens, config, advance: ms => { timestamp += ms; }, setClaims: value => { claims = value; } };
 }
+
+async function adminFixture(t) {
+  const f = await fixture(t);
+  const password = 'Временная фраза 123';
+  const post = (route, body, login, headers) => f.request(route, { method: 'POST', body, login, headers });
+  async function signIn(nickname, register = false, value = password) {
+    const r = await post(register ? '/api/auth/register' : '/api/auth/login', { nickname, password: value, isAdmin: true });
+    assert.equal(r.status, 200);
+    return { ...r.body, cookie: r.headers.getSetCookie()[0].split(';')[0] };
+  }
+  const initial = await signIn('admin', true);
+  assert.ok(!initial.user.isAdmin);
+  setAdmin(f.db, initial.user.id, true);
+  const admin = await signIn('admin'), client = await signIn('Маша', true);
+  const issue = (login = admin, userId = client.user.id, adminPassword = password, headers) =>
+    post('/api/admin/password-reset', { userId, adminPassword }, login, headers);
+  const reset = (code, nickname = 'мАША', password = 'Новая длинная фраза') =>
+    post('/api/auth/reset-password', { nickname, code, password });
+  return { ...f, signIn, post, initial, admin, client, issue, reset };
+}
+
+test('only the assigned admin can list users or issue reset codes', async t => {
+  const f = await adminFixture(t);
+  const list = (login, query = '') => f.request('/api/admin/users' + query, { login });
+  assert.equal((await list()).status, 401);
+  assert.equal((await list(f.initial)).status, 401);
+  assert.equal((await list(f.client)).status, 403);
+  assert.equal((await f.issue(f.client)).status, 403);
+  assert.equal((await f.issue(f.admin, f.client.user.id, undefined, { 'X-CSRF-Token': 'bad' })).status, 403);
+  assert.equal((await f.issue(f.admin, f.client.user.id, 'Не тот пароль 123')).body.code, 'incorrect_password');
+  assert.equal((await f.issue(f.admin, f.admin.user.id)).status, 400);
+  const email = await f.login('mail@example.org');
+  assert.equal((await f.issue(f.admin, email.user.id)).status, 400);
+  assert.ok(f.admin.user.isAdmin);
+  assert.ok((await f.request('/api/session', { login: f.admin })).body.user.isAdmin);
+  const all = (await list(f.admin)).body;
+  assert.equal(all.total, 3);
+  assert.deepEqual(all.users.map(u => u.kind).sort(), ['admin', 'external', 'password']);
+  for (const u of all.users) assert.deepEqual(Object.keys(u).sort(), ['createdAt', 'id', 'kind', 'name']);
+  assert.equal((await list(f.admin, '?q=Аш')).body.users[0].name, 'Маша');
+  assert.equal((await list(f.admin, '?page=0')).status, 400);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM password_resets').get().n, 0);
+  const issued = (await f.issue()).body;
+  setAdmin(f.db, f.admin.user.id, false);
+  assert.equal((await list(f.admin)).status, 401);
+  assert.equal((await f.reset(issued.code)).status, 400);
+});
+
+test('codes are scoped, expire, rotate and are consumed once, revoking all old sessions while keeping data', async t => {
+  const f = await adminFixture(t);
+  const second = await f.signIn('Маша');
+  await f.request('/api/data', { method: 'PUT', login: f.client, body: { revision: 0, data: data('Танец') } });
+  const first = (await f.issue()).body;
+  assert.ok(first.code);
+  assert.ok(!JSON.stringify(f.db.prepare('SELECT * FROM password_resets').all()).includes(first.code));
+  assert.equal((await f.reset(first.code, 'admin')).status, 400);
+  assert.equal((await f.reset(first.code, 'Маша', 'short')).status, 400);
+  const next = (await f.issue()).body;
+  assert.equal((await f.reset(first.code)).status, 400);
+  f.advance(30 * 60000);
+  assert.equal((await f.reset(next.code)).status, 400);
+  const { code } = (await f.issue()).body;
+  assert.equal((await f.request('/api/data', { login: second })).status, 200);
+  const results = await Promise.all([f.reset(code), f.reset(code)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 400]);
+  assert.equal((await f.reset(code)).status, 400);
+  for (const login of [f.client, second]) assert.equal((await f.request('/api/data', { login })).status, 401);
+  assert.equal((await f.post('/api/auth/login', { nickname: 'Маша', password: 'Временная фраза 123' })).status, 401);
+  const updated = await f.signIn('МАША', false, 'Новая длинная фраза');
+  assert.equal((await f.request('/api/data', { login: updated })).body.data.movements[0].name, 'Танец');
+  assert.equal((await f.request('/api/admin/users', { login: f.admin })).status, 200);
+  const pending = (await f.issue()).body;
+  setAdmin(f.db, f.client.user.id, true);
+  assert.equal((await f.reset(pending.code)).status, 400);
+  assert.equal((await f.issue()).status, 400);
+});
 
 test('nickname works without Google or mail and the second device opens the same library', async t => {
   const f = await fixture(t, { passwordOnly: true, frontendUrl: 'https://molostov-a.github.io/dance-sequence-builder/' });

@@ -4,7 +4,7 @@
 let accountUser = null;
 let accountCsrf = '';
 let accountProviders = { password: false, google: false, email: false };
-let accountRegistering = false;
+let accountPasswordMode = 'login';
 let accountAvailable = false;
 let accountReady = false;
 let accountBusy = false;
@@ -82,20 +82,26 @@ function showAccountPassword(visible) {
   document.getElementById('accountPasswordRepeat').type = type;
   document.getElementById('btnShowPassword').textContent = visible ? 'Скрыть' : 'Показать';
 }
-function setAccountPasswordMode(registering) {
-  accountRegistering = registering;
+function setAccountPasswordMode(mode) {
+  accountPasswordMode = mode;
+  const creating = mode !== 'login', resetting = mode === 'reset-password';
   const password = document.getElementById('accountPassword');
   const repeat = document.getElementById('accountPasswordRepeat');
   password.value = repeat.value = '';
-  password.autocomplete = registering ? 'new-password' : 'current-password';
-  repeat.required = registering;
-  repeat.disabled = !registering;
+  password.autocomplete = creating ? 'new-password' : 'current-password';
+  repeat.required = creating;
+  const code = document.getElementById('accountResetCode');
+  code.value = '';
+  code.required = resetting;
   showAccountPassword(false);
   document.getElementById('accountPasswordError').textContent = '';
-  document.getElementById('btnLoginMode').setAttribute('aria-pressed', String(!registering));
-  document.getElementById('btnRegisterMode').setAttribute('aria-pressed', String(registering));
-  document.getElementById('nicknameHint').classList.toggle('hidden', !registering);
-  document.getElementById('accountRegistration').classList.toggle('hidden', !registering);
+  document.getElementById('btnLoginMode').setAttribute('aria-pressed', String(!creating));
+  document.getElementById('btnRegisterMode').setAttribute('aria-pressed', String(mode === 'register'));
+  document.getElementById('nicknameHint').classList.toggle('hidden', mode !== 'register');
+  document.getElementById('accountRegistration').classList.toggle('hidden', !creating);
+  document.getElementById('accountRecovery').classList.toggle('hidden', !resetting);
+  document.getElementById('accountPasswordLabel').textContent = resetting ? 'Новый пароль' : 'Пароль';
+  document.getElementById('btnResetMode').classList.toggle('hidden', creating);
   renderAccountUi();
 }
 function submitAccountPassword(event) {
@@ -105,23 +111,27 @@ function submitAccountPassword(event) {
   const password = document.getElementById('accountPassword').value;
   const error = document.getElementById('accountPasswordError');
   error.textContent = '';
-  if (accountRegistering && password !== document.getElementById('accountPasswordRepeat').value) {
+  if (accountPasswordMode !== 'login' && password !== document.getElementById('accountPasswordRepeat').value) {
     error.textContent = 'Пароли не совпадают.';
     document.getElementById('accountPasswordRepeat').focus();
     return;
   }
-  const route = accountRegistering ? '/api/auth/register' : '/api/auth/login';
+  const mode = accountPasswordMode;
+  const code = mode === 'reset-password' ? document.getElementById('accountResetCode').value.trim() : undefined;
   showAccountPassword(false);
   runAccountTask(async () => {
     let result;
     try {
-      result = await accountRequest(route, { method: 'POST', body: JSON.stringify({ nickname, password }) });
+      result = await accountRequest('/api/auth/' + mode, { method: 'POST', body: JSON.stringify({ nickname, password, code }) });
     } catch (err) {
       // 401 при входе означает ошибку в реквизитах, а не истечение сессии.
       error.textContent = err.status ? err.message : 'Не удалось связаться с сервером. Проверьте соединение и повторите попытку.';
       return;
     }
-    await acceptAccountSession(result);
+    if (mode === 'reset-password') {
+      setAccountPasswordMode('login');
+      setAccountStatus('Пароль изменён', 'Войдите с новым паролем.');
+    } else await acceptAccountSession(result);
   });
 }
 function renderAccountUi() {
@@ -140,17 +150,20 @@ function renderAccountUi() {
   document.getElementById('accountLogin').classList.toggle('hidden', !!accountUser);
   document.getElementById('accountSignedIn').classList.toggle('hidden', !accountUser);
   document.getElementById('accountEmailText').textContent = identity || '';
+  document.getElementById('accountIdText').textContent = accountUser?.id || '';
+  document.getElementById('btnAccountAdmin').classList.toggle('hidden', !accountUser?.isAdmin);
   const form = document.getElementById('accountPasswordForm');
   form.classList.toggle('hidden', !accountAvailable || !accountProviders.password);
   document.getElementById('btnPasswordSubmit').textContent = accountBusy ? 'Подождите…'
-    : accountRegistering ? 'Зарегистрироваться' : 'Войти';
+    : accountPasswordMode === 'register' ? 'Зарегистрироваться' : accountPasswordMode === 'reset-password' ? 'Сменить пароль' : 'Войти';
   for (const control of form.elements) {
-    control.disabled = accountBusy || (control.id === 'accountPasswordRepeat' && !accountRegistering);
+    control.disabled = accountBusy || (control.id === 'accountPasswordRepeat' && accountPasswordMode === 'login')
+      || (control.id === 'accountResetCode' && accountPasswordMode !== 'reset-password');
   }
   const google = document.getElementById('btnAccountGoogle');
   google.disabled = accountBusy || !accountAvailable || !accountProviders.google;
-  google.classList.toggle('hidden', accountRegistering || !accountProviders.google);
-  document.getElementById('accountEmailLogin').classList.toggle('hidden', accountRegistering || !accountProviders.email);
+  google.classList.toggle('hidden', accountPasswordMode !== 'login' || !accountProviders.google);
+  document.getElementById('accountEmailLogin').classList.toggle('hidden', accountPasswordMode !== 'login' || !accountProviders.email);
   document.getElementById('accountEmailHint').textContent = accountProviders.google ? 'Или получите код на почту:' : 'Получите код на почту:';
   document.getElementById('btnAccountLinkGoogle').disabled = accountBusy || !accountProviders.google || accountCrossOrigin();
   document.getElementById('btnAccountLinkGoogle').classList.toggle('hidden', !accountProviders.google || !accountUser?.email || accountCrossOrigin());
@@ -171,7 +184,7 @@ function openAccountModal() {
 }
 function closeAccountModal() {
   document.getElementById('accountModal').classList.remove('open');
-  setAccountPasswordMode(false);
+  setAccountPasswordMode('login');
 }
 
 async function accountRequest(route, options) {
@@ -200,6 +213,7 @@ function resetDriveForAccount() {
   setDriveStatus(driveConfig.fileId ? 'Резервный файл запомнен' : 'Не связан с файлом');
 }
 function activateAccountStorage(user) {
+  closeAdminPanel();
   clearTimeout(accountTimer); accountTimer = null; accountEpoch++;
   accountApplying = true;
   try {
@@ -215,7 +229,7 @@ function activateAccountStorage(user) {
 }
 async function acceptAccountSession(session) {
   if (session.user) {
-    setAccountPasswordMode(false);
+    setAccountPasswordMode('login');
     document.getElementById('accountNickname').value = '';
   }
   // Сначала сохраняем старый контекст. Если локальная запись невозможна,
@@ -376,11 +390,13 @@ async function migrateGuestLibrary() {
   });
 }
 function initAccount() {
+  initAdminPanel();
+  document.getElementById('btnResetMode').addEventListener('click', () => setAccountPasswordMode('reset-password'));
   document.getElementById('btnLoginMode').addEventListener('click', () => {
-    if (accountRegistering) setAccountPasswordMode(false);
+    if (accountPasswordMode !== 'login') setAccountPasswordMode('login');
   });
   document.getElementById('btnRegisterMode').addEventListener('click', () => {
-    if (!accountRegistering) setAccountPasswordMode(true);
+    if (accountPasswordMode !== 'register') setAccountPasswordMode('register');
   });
   document.getElementById('btnShowPassword').addEventListener('click', () => {
     showAccountPassword(document.getElementById('accountPassword').type === 'password');

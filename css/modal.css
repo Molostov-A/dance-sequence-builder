@@ -61,7 +61,32 @@
 #btnShowPassword { position: absolute; top: 5px; right: 2px; height: 36px; border: none; background: transparent; cursor: pointer; color: #176799; }
 #accountPasswordForm label { font-size: 13px; font-weight: 600; }
 #accountPasswordForm .hint { margin-bottom: 12px; line-height: 1.4; }
-#accountPasswordForm .account-warning { padding: 8px 10px; background: #fff5d8; border-radius: 5px; color: #725317; }
+.account-id { overflow-wrap: anywhere; }
+.account-id code { user-select: all; }
+#btnResetMode, #btnAdminBack { margin-top: 10px; background: transparent; border: 0; color: #176799; cursor: pointer; padding: 6px 0; }
+#btnResetMode:hover, #btnAdminBack:hover { text-decoration: underline; }
+#adminDialog { width: 580px; max-width: calc(100vw - 24px); max-height: 90vh; padding: 18px; border: 0; border-radius: 10px; color: #243746; overflow-wrap: anywhere; }
+#adminDialog::backdrop { background: #17243399; }
+#adminDialog h3 { margin: 0; font-size: 18px; }
+.admin-heading, .admin-toolbar, .admin-pages:not([hidden]), #adminUsers li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.admin-heading { margin-bottom: 12px; }
+#btnCloseAdmin { border: 0; background: #eef3f7; border-radius: 6px; font-size: 23px; width: 34px; height: 34px; cursor: pointer; color: #38536a; }
+#adminDialog .btn { background: #176fa5; min-height: 38px; }
+.admin-toolbar .btn { flex: none; white-space: nowrap; }
+#adminDialog .btn:disabled, #btnAdminBack:disabled { opacity: 0.55; cursor: wait; }
+#adminDialog input { padding: 9px; font-size: 16px; border: 1px solid #bdcbd6; border-radius: 5px; min-width: 0; width: 100%; }
+#adminReset input { margin: 6px 0 12px; }
+#adminReset p { line-height: 1.5; }
+#adminCode { font-family: monospace; background: #eef6fb; }
+#adminCount, #adminUsers small, #adminUsers span, #adminExpiry { font-size: 13px; color: #526678; }
+#adminUsers { max-height: 54vh; overflow-y: auto; margin: 0; padding: 0; }
+#adminUsers li { border-top: 1px solid #e1e9ef; padding: 12px 0; }
+#adminUsers small { display: block; margin-top: 4px; }
+#adminUsers .btn { flex-shrink: 0; background: #e7f2fa; color: #175981; font-size: 13px; padding: 8px 10px; }
+#adminUsers .btn:hover { background: #d3e8f7; }
+.admin-pages { margin-top: 12px; }
+#adminError { color: #a93226; }
+#adminError:empty { display: none; }
 #accountPasswordError { color: #a93226; font-size: 13px; margin: 0 0 10px; }
 #accountPasswordError:empty { display: none; }
 #btnPasswordSubmit { width: 100%; padding: 10px; font-size: 14px; background: #176fa5; }

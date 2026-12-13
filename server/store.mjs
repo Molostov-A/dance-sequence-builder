@@ -38,6 +38,14 @@ export function openStore(filename) {
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       csrf TEXT NOT NULL, expires_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS admins (
+      user_id TEXT PRIMARY KEY NOT NULL REFERENCES password_logins(user_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS password_resets (
+      user_id TEXT PRIMARY KEY NOT NULL REFERENCES password_logins(user_id) ON DELETE CASCADE,
+      issued_by TEXT NOT NULL REFERENCES admins(user_id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS email_codes (
       id TEXT PRIMARY KEY, email TEXT NOT NULL, code_hash TEXT NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL

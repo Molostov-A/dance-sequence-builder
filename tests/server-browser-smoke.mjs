@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { createApp } from '../server/app.mjs';
 import { readConfig } from '../server/config.mjs';
 import { openStore } from '../server/store.mjs';
+import { setAdmin } from '../server/admin.mjs';
 
 const chromePath = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   '/usr/bin/google-chrome', '/usr/bin/chromium'].find(p => p && fs.existsSync(p));
@@ -183,6 +184,48 @@ try {
     const shot = await cdp('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(temp, 'account-' + width + '.png'), Buffer.from(shot.data, 'base64'));
   }
+  await check('ordinary account has no admin button', "document.getElementById('btnAccountAdmin').classList.contains('hidden')");
+  await evaluate('logoutAccount()');
+  await evaluate("document.getElementById('btnRegisterMode').click()");
+  await credentials('Владелец', password, password);
+  await until(() => evaluate('accountUser?.name==="Владелец" && !accountBusy'), 'owner account');
+  const ownerId = await evaluate("document.getElementById('accountIdText').textContent");
+  await evaluate('logoutAccount()');
+  setAdmin(db, ownerId, true);
+  await credentials('Владелец', password);
+  await until(() => evaluate('accountUser?.isAdmin && !accountBusy'), 'administrator login');
+  await evaluate("document.getElementById('btnAccountAdmin').click()");
+  await until(() => evaluate("document.querySelectorAll('#adminUsers li').length===3"), 'admin directory');
+  await check('only the non-admin password account can be reset', "document.querySelectorAll('#adminUsers button').length===1");
+  for (const width of [1400, 900, 390]) {
+    await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 500 });
+    await check('admin panel fits width ' + width, `(()=>{
+      const el=document.getElementById('adminDialog');
+      return el.open && el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=innerWidth;
+    })()`);
+    const shot = await cdp('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(temp, 'admin-' + width + '.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await evaluate("document.getElementById('adminSearch').value='АнЦ';document.getElementById('adminSearch').dispatchEvent(new Event('input'))");
+  await until(() => evaluate("document.querySelectorAll('#adminUsers li').length===1"), 'nickname substring search');
+  await evaluate("document.querySelector('#adminUsers button').click()");
+  await check('confirmation identifies the correct account', "document.getElementById('adminTarget').textContent==='Танцор'");
+  await evaluate(`document.getElementById('adminPassword').value=${JSON.stringify(password)};document.getElementById('btnIssueCode').click()`);
+  await until(() => evaluate("!!document.getElementById('adminCode').value"), 'reset code');
+  const code = await evaluate("document.getElementById('adminCode').value");
+  await evaluate("document.getElementById('btnCloseAdmin').click()");
+  await check('close clears admin credentials, directory and code', `!document.getElementById('adminCode').value &&
+    !document.getElementById('adminPassword').value && !document.getElementById('adminUsers').childElementCount &&
+    !JSON.stringify(localStorage).includes(${JSON.stringify(code)})`);
+  await evaluate('logoutAccount()');
+  const replacement = 'Новая тестовая фраза 456';
+  await evaluate(`document.getElementById('btnResetMode').click();document.getElementById('accountResetCode').value=${JSON.stringify(code)}`);
+  await credentials('танцор', replacement, replacement);
+  await until(() => evaluate("accountStatus==='Пароль изменён' && !accountBusy"), 'user password reset');
+  await check('reset requires fresh login and clears code', "!accountUser && !document.getElementById('accountResetCode').value");
+  await credentials('Танцор', replacement);
+  await until(() => evaluate('accountUser?.name==="Танцор" && !accountBusy'), 'new password login');
+  await check('reset keeps library and does not grant admin access', "!accountUser.isAdmin && state.movements.some(m=>m.name==='Личное A')");
   console.log('Browser integration: ' + count + ' checks passed; ' + (crossOrigin ? 'cross-origin bearer/CORS' : 'same-origin cookies') + ', real HTTP, SQLite, autosave and isolated accounts.');
   console.log('Screenshots: ' + temp);
 } finally {

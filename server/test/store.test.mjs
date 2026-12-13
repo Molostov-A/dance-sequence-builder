@@ -1,10 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { openStore, saveDocument } from '../store.mjs';
+import { isAdmin, listUsers } from '../admin.mjs';
+
+test('local role management persists in SQLite and the directory paginates without omissions', () => {
+  const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'dance-db-admin-')), 'data.sqlite');
+  const db = openStore(file);
+  const id = 'a708184e-8ee8-4321-9608-8b3912da3019';
+  db.prepare('INSERT INTO users(id,name,created_at) VALUES(?,?,?)').run(id, 'Владелец', 0);
+  db.prepare('INSERT INTO password_logins VALUES(?,?,?)').run(id, 'владелец', 'test-hash');
+  for (let i = 1; i <= 25; i++) {
+    db.prepare('INSERT INTO users(id,name,email,created_at) VALUES(?,?,?,?)').run('u' + i, 'Test', i + '@example.org', i);
+  }
+  const cli = action => execFileSync(process.execPath, [fileURLToPath(new URL('../manage-admin.mjs', import.meta.url)), action, id], {
+    env: { ...process.env, PUBLIC_URL: 'http://localhost:8080', FRONTEND_URL: '', SESSION_SECRET: 'test-secret-longer-than-32-characters', DB_PATH: file },
+    stdio: 'pipe'
+  });
+  cli('grant');
+  assert.equal(isAdmin(db, id), true);
+  const first = listUsers(db, '', 1), last = listUsers(db, '', 2);
+  assert.equal(first.pages, 2);
+  assert.equal(first.users.length, 25);
+  assert.equal(last.users.length, 1);
+  assert.equal(last.users[0].kind, 'admin');
+  assert.equal(new Set([...first.users, ...last.users].map(user => user.id)).size, 26);
+  cli('revoke');
+  assert.equal(isAdmin(db, id), false);
+  db.close();
+});
 
 test('legacy email requirement is removed without losing accounts, sessions, documents or history', () => {
   const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'dance-db-upgrade-')), 'data.sqlite');

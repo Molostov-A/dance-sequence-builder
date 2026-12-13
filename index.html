@@ -2,22 +2,22 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="app-version" content="2026-12-13.1">
+<meta name="app-version" content="2026-12-13.2">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
 <title>Конструктор танцевальных связок</title>
 <link rel="icon" type="image/png" sizes="32x32" href="img/icon.png">
 <link rel="apple-touch-icon" href="img/icon.png">
-<link rel="stylesheet" href="css/base.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/layout.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/library.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/tree.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/form.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/combo.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/modal.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/responsive.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/generator.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/dictionary.css?v=2026-12-13.1">
-<link rel="stylesheet" href="css/mentions.css?v=2026-12-13.1">
+<link rel="stylesheet" href="css/base.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/layout.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/library.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/tree.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/form.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/combo.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/modal.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/responsive.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/generator.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/dictionary.css?v=2026-12-13.2">
+<link rel="stylesheet" href="css/mentions.css?v=2026-12-13.2">
 </head>
 <body>
 
@@ -250,7 +250,12 @@
         <label for="accountNickname">Ник</label>
         <input id="accountNickname" name="nickname" autocomplete="username" autocapitalize="none" spellcheck="false" required>
         <p id="nicknameHint" class="hint hidden">От 3 до 32 символов. Русские и латинские буквы, цифры, дефис и подчёркивание. Регистр не важен.</p>
-        <label for="accountPassword">Пароль</label>
+        <div id="accountRecovery" class="hidden">
+          <label for="accountResetCode">Код сброса</label>
+          <input id="accountResetCode" autocomplete="one-time-code" spellcheck="false" autocapitalize="none" disabled>
+          <p class="hint">Попросите одноразовый код у администратора. После смены пароля войдите заново на всех устройствах.</p>
+        </div>
+        <label id="accountPasswordLabel" for="accountPassword">Пароль</label>
         <div class="account-password">
           <input id="accountPassword" type="password" name="password" autocomplete="current-password" required>
           <button type="button" id="btnShowPassword" aria-controls="accountPassword accountPasswordRepeat">Показать</button>
@@ -259,10 +264,10 @@
           <p class="hint" id="passwordHint">От 15 до 128 символов. Можно использовать фразу с пробелами.</p>
           <label for="accountPasswordRepeat">Повторите пароль</label>
           <input id="accountPasswordRepeat" type="password" autocomplete="new-password" disabled>
-          <p class="hint account-warning">Сохраните ник и пароль. Восстановление пароля пока недоступно.</p>
         </div>
         <p id="accountPasswordError" role="alert"></p>
         <button class="btn" type="submit" id="btnPasswordSubmit">Войти</button>
+        <button type="button" id="btnResetMode">Забыли пароль?</button>
       </form>
       <button class="btn hidden" id="btnAccountGoogle" type="button">Войти через Google</button>
       <div id="accountEmailLogin" class="hidden">
@@ -279,7 +284,9 @@
     </div>
     <div id="accountSignedIn" class="hidden">
       <p id="accountEmailText" class="account-email"></p>
+      <p class="hint account-id">ID аккаунта <code id="accountIdText"></code></p>
       <div class="account-actions">
+        <button class="btn hidden" id="btnAccountAdmin" type="button">Админ-панель</button>
         <button class="btn" id="btnAccountSync" type="button">Синхронизировать</button>
         <button class="btn secondary" id="btnAccountLinkGoogle" type="button">Привязать Google</button>
         <button class="btn secondary" id="btnAccountLogout" type="button">Выйти</button>
@@ -302,6 +309,44 @@
     <div class="actions"><button class="btn secondary" id="btnCloseAccount" type="button">Закрыть</button></div>
   </div>
 </div>
+
+<dialog id="adminDialog" aria-labelledby="adminTitle">
+  <div class="admin-heading">
+    <h3 id="adminTitle">Пользователи</h3>
+    <button id="btnCloseAdmin" type="button" aria-label="Закрыть админ-панель">×</button>
+  </div>
+  <div id="adminList">
+    <div class="admin-toolbar">
+      <input id="adminSearch" type="search" placeholder="Ник или почта" aria-label="Поиск по нику или почте" maxlength="254" autocomplete="off">
+      <button id="btnRefreshUsers" class="btn" type="button">Обновить</button>
+    </div>
+    <p id="adminCount" role="status"></p>
+    <ul id="adminUsers"></ul>
+    <div class="admin-pages" id="adminPages" hidden>
+      <button id="btnPrevUsers" class="btn" type="button">Назад</button>
+      <span id="adminPage"></span>
+      <button id="btnNextUsers" class="btn" type="button">Далее</button>
+    </div>
+  </div>
+  <section id="adminReset" hidden>
+    <p>Пользователь <strong id="adminTarget"></strong></p>
+    <form id="adminResetForm" method="post">
+      <p>Сначала убедитесь, что к вам обратился владелец аккаунта. Новый код отменит предыдущий. Старый пароль и сеансы перестанут действовать, когда пользователь задаст новый пароль.</p>
+      <label for="adminPassword">Ваш пароль администратора</label>
+      <input id="adminPassword" type="password" autocomplete="current-password" required>
+      <button id="btnIssueCode" class="btn" type="submit">Выдать код сброса</button>
+    </form>
+    <div id="adminIssued" hidden>
+      <p>Передайте код лично пользователю. Он увидит поле для кода в разделе «Вход → Забыли пароль?».</p>
+      <label for="adminCode">Одноразовый код</label>
+      <input id="adminCode" readonly autocomplete="off" spellcheck="false">
+      <button id="btnCopyCode" type="button" class="btn">Скопировать код</button>
+      <p id="adminExpiry" role="status"></p>
+    </div>
+    <button type="button" id="btnAdminBack">К списку пользователей</button>
+  </section>
+  <p id="adminError" role="alert"></p>
+</dialog>
 
 <div class="modal-bg" id="driveModal" role="dialog" aria-modal="true" aria-labelledby="driveTitle">
   <div class="modal drive-modal">
@@ -564,33 +609,34 @@
 <div id="mentionTooltip" class="mention-tooltip hidden"></div>
 <div id="prepTooltip" class="prep-tooltip hidden"></div>
 
-<script src="js/runtime-config.js?v=2026-12-13.1"></script>
-<script src="js/constants.js?v=2026-12-13.1"></script>
-<script src="js/state.js?v=2026-12-13.1"></script>
-<script src="js/beat.js?v=2026-12-13.1"></script>
-<script src="js/movements.js?v=2026-12-13.1"></script>
-<script src="js/preps.js?v=2026-12-13.1"></script>
-<script src="js/picker.js?v=2026-12-13.1"></script>
-<script src="js/nodes.js?v=2026-12-13.1"></script>
-<script src="js/path.js?v=2026-12-13.1"></script>
-<script src="js/layout.js?v=2026-12-13.1"></script>
-<script src="js/treePins.js?v=2026-12-13.1"></script>
-<script src="js/form.js?v=2026-12-13.1"></script>
-<script src="js/tree.js?v=2026-12-13.1"></script>
-<script src="js/treeSearch.js?v=2026-12-13.1"></script>
-<script src="js/libraryMerge.js?v=2026-12-13.1"></script>
-<script src="js/combos.js?v=2026-12-13.1"></script>
-<script src="js/comboFolders.js?v=2026-12-13.1"></script>
-<script src="js/exports.js?v=2026-12-13.1"></script>
-<script src="js/panels.js?v=2026-12-13.1"></script>
-<script src="js/pan.js?v=2026-12-13.1"></script>
-<script src="js/generator.js?v=2026-12-13.1"></script>
-<script src="js/dictionary.js?v=2026-12-13.1"></script>
-<script src="js/media.js?v=2026-12-13.1"></script>
-<script src="js/mentions.js?v=2026-12-13.1"></script>
-<script src="js/sync.js?v=2026-12-13.1"></script>
-<script src="js/drive.js?v=2026-12-13.1"></script>
-<script src="js/account.js?v=2026-12-13.1"></script>
-<script src="js/app.js?v=2026-12-13.1"></script>
+<script src="js/runtime-config.js?v=2026-12-13.2"></script>
+<script src="js/constants.js?v=2026-12-13.2"></script>
+<script src="js/state.js?v=2026-12-13.2"></script>
+<script src="js/beat.js?v=2026-12-13.2"></script>
+<script src="js/movements.js?v=2026-12-13.2"></script>
+<script src="js/preps.js?v=2026-12-13.2"></script>
+<script src="js/picker.js?v=2026-12-13.2"></script>
+<script src="js/nodes.js?v=2026-12-13.2"></script>
+<script src="js/path.js?v=2026-12-13.2"></script>
+<script src="js/layout.js?v=2026-12-13.2"></script>
+<script src="js/treePins.js?v=2026-12-13.2"></script>
+<script src="js/form.js?v=2026-12-13.2"></script>
+<script src="js/tree.js?v=2026-12-13.2"></script>
+<script src="js/treeSearch.js?v=2026-12-13.2"></script>
+<script src="js/libraryMerge.js?v=2026-12-13.2"></script>
+<script src="js/combos.js?v=2026-12-13.2"></script>
+<script src="js/comboFolders.js?v=2026-12-13.2"></script>
+<script src="js/exports.js?v=2026-12-13.2"></script>
+<script src="js/panels.js?v=2026-12-13.2"></script>
+<script src="js/pan.js?v=2026-12-13.2"></script>
+<script src="js/generator.js?v=2026-12-13.2"></script>
+<script src="js/dictionary.js?v=2026-12-13.2"></script>
+<script src="js/media.js?v=2026-12-13.2"></script>
+<script src="js/mentions.js?v=2026-12-13.2"></script>
+<script src="js/sync.js?v=2026-12-13.2"></script>
+<script src="js/drive.js?v=2026-12-13.2"></script>
+<script src="js/account.js?v=2026-12-13.2"></script>
+<script src="js/admin.js?v=2026-12-13.2"></script>
+<script src="js/app.js?v=2026-12-13.2"></script>
 </body>
 </html>
