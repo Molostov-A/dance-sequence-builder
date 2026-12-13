@@ -79,7 +79,30 @@ try {
     await evaluate(`document.getElementById('accountCodeInput').value=${JSON.stringify(code)};verifyEmailCode();`);
     await until(() => evaluate(`!!accountUser && accountUser.email===${JSON.stringify(email)} && accountReady && !accountBusy`), 'email login');
   }
-  await login('a@example.com');
+  const credentials = (nickname, password, repeat = '') => evaluate(`
+    document.getElementById('accountNickname').value=${JSON.stringify(nickname)};
+    document.getElementById('accountPassword').value=${JSON.stringify(password)};
+    document.getElementById('accountPasswordRepeat').value=${JSON.stringify(repeat)};
+    document.getElementById('btnPasswordSubmit').click();`);
+  const password = 'Тестовая фраза 123';
+  await evaluate("document.getElementById('btnRegisterMode').click()");
+  for (const width of [1400, 900, 390]) {
+    await cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 500 });
+    await check('registration fits width ' + width, `(()=>{
+      const modal=document.querySelector('.account-modal'), form=document.getElementById('accountPasswordForm');
+      return form.offsetWidth>0 && modal.scrollWidth<=modal.clientWidth && modal.getBoundingClientRect().right<=innerWidth &&
+        document.getElementById('accountPasswordRepeat').required;
+    })()`);
+    const shot = await cdp('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(temp, 'registration-' + width + '.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await credentials('Танцор', password, 'другое значение');
+  await check('password confirmation', "!accountUser && document.getElementById('accountPasswordError').textContent.includes('не совпадают')");
+  await credentials('Танцор', password, password);
+  await until(() => evaluate('accountUser?.name==="Танцор" && accountReady && !accountBusy'), 'nickname registration');
+  await check('password is cleared and absent from app storage', `!document.getElementById('accountPassword').value &&
+    !document.getElementById('accountPasswordRepeat').value && !JSON.stringify(localStorage).includes(${JSON.stringify(password)})`);
+  await check('nickname shown in header after registration', "document.getElementById('btnAccount').textContent.includes('Танцор')");
   await check('guest data is not uploaded on login', 'state.movements.length===0 && accountMeta.revision===0');
   await check('session cookie is HttpOnly', '!document.cookie.includes("dance_session")');
   if (crossOrigin) await check('cross-origin login works without third-party cookies', '!!accountAccessToken && accountCrossOrigin() && !!localStorage.getItem(ACCOUNT_TOKEN_KEY)');
@@ -93,7 +116,7 @@ try {
   await evaluate('window.previousSmokePage=true');
   await cdp('Page.reload');
   await until(() => evaluate('!window.previousSmokePage && typeof accountUser!=="undefined" && !!accountUser && accountReady && !accountBusy'), 'session restore');
-  await check('reload restores authenticated account and library', 'accountUser.email==="a@example.com" && state.movements.some(m=>m.name==="Личное A")');
+  await check('reload restores authenticated account and library', 'accountUser.name==="Танцор" && state.movements.some(m=>m.name==="Личное A")');
   await evaluate('logoutAccount();');
   await until(() => evaluate('!accountUser && !accountBusy'), 'logout');
   await check('logout hides private state and restores guest', '!state.movements.some(m=>m.name==="Личное A") && state.movements.some(m=>m.name==="Гостевая база")');
@@ -102,7 +125,15 @@ try {
   await evaluate(`addMovement('Личное B')`);
   await until(() => evaluate('accountMeta.revision===1 && !accountBusy'), 'second account save');
   await evaluate('logoutAccount();'); await until(() => evaluate('!accountUser && !accountBusy'), 'second logout');
-  await login('a@example.com');
+  await evaluate("openAccountModal();document.getElementById('btnRegisterMode').click()");
+  await credentials('ТАНЦОР', password, password);
+  await until(() => evaluate("!accountBusy && document.getElementById('accountPasswordError').textContent.includes('занят')"), 'duplicate nickname');
+  await evaluate("document.getElementById('btnLoginMode').click()");
+  await credentials('танцор', password + '!');
+  await until(() => evaluate("!accountBusy && document.getElementById('accountPasswordError').textContent.includes('Неверный')"), 'invalid credentials');
+  await check('failed login preserves guest', '!accountUser && state.movements.some(m=>m.name==="Гостевая база")');
+  await credentials('танцор', password);
+  await until(() => evaluate('accountUser?.name==="Танцор" && accountReady && !accountBusy'), 'password login');
   await check('returning to first account loads only its data', 'state.movements.some(m=>m.name==="Личное A") && !state.movements.some(m=>m.name==="Личное B")');
   await evaluate(`(async()=>{const remote=await accountRequest('/api/data');remote.data.movements.push({id:999,name:'Удалённая правка',lead:'',follow:''});remote.data.nextMovId=1000;await accountRequest('/api/data',{method:'PUT',body:JSON.stringify({revision:remote.revision,data:remote.data})});addMovement('Локальная правка');})()`);
   await until(() => evaluate('accountConflict && !accountBusy'), 'revision conflict');
@@ -140,7 +171,7 @@ try {
   const privateB = await (await fetch(config.origin + '/api/data', { headers: { Cookie: cookie, 'X-Account-ID': loginB.user.id,
     ...(crossOrigin ? { Authorization: 'Bearer ' + loginB.accessToken } : {}) } })).json();
   assert.equal(privateB.data.movements.some(m => m.name === 'Не отправлять пользователю B'), false); count++;
-  await check('account change preserves isolation', crossOrigin ? 'accountUser.email==="a@example.com"'
+  await check('account change preserves isolation', crossOrigin ? 'accountUser.name==="Танцор"'
     : '!state.movements.some(m=>m.name==="Личное A") && activeStorageKey===STORAGE_KEY');
   await evaluate('window.previousSmokePage=true'); await cdp('Page.reload');
   await until(() => evaluate('!window.previousSmokePage && typeof accountUser!=="undefined" && !!accountUser && accountReady && !accountBusy'), 'new session after account change');

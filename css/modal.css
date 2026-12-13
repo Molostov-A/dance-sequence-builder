@@ -53,6 +53,20 @@
 .account-modal input { width: 100%; padding: 9px; border: 1px solid #ccc; border-radius: 4px; margin: 4px 0 8px; font-size: 16px; }
 .account-modal label { display: block; font-size: 12px; }
 .account-modal .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.account-modes { display: flex; padding: 3px; margin-bottom: 14px; background: #edf2f6; border-radius: 7px; }
+.account-modes button { flex: 1; padding: 9px 4px; background: transparent; color: #43576b; font-size: 14px; border: 0; border-radius: 5px; cursor: pointer; }
+.account-modes button[aria-pressed="true"] { background: #fff; color: #165886; font-weight: 600; box-shadow: 0 1px 3px #ced8e2; }
+.account-password { position: relative; }
+.account-password input { padding-right: 88px; }
+#btnShowPassword { position: absolute; top: 5px; right: 2px; height: 36px; border: none; background: transparent; cursor: pointer; color: #176799; }
+#accountPasswordForm label { font-size: 13px; font-weight: 600; }
+#accountPasswordForm .hint { margin-bottom: 12px; line-height: 1.4; }
+#accountPasswordForm .account-warning { padding: 8px 10px; background: #fff5d8; border-radius: 5px; color: #725317; }
+#accountPasswordError { color: #a93226; font-size: 13px; margin: 0 0 10px; }
+#accountPasswordError:empty { display: none; }
+#btnPasswordSubmit { width: 100%; padding: 10px; font-size: 14px; background: #176fa5; }
+#btnAccountGoogle { margin-top: 12px; }
+#btnAccount { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .account-email-hint { margin-top: 14px !important; }
 .account-status { font-weight: 600; margin: 6px 0; }
 .account-message { font-size: 13px; overflow-wrap: anywhere; margin: 0 0 12px; }

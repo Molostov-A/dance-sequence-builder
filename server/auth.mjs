@@ -1,4 +1,32 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual, randomUUID, scrypt } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const deriveKey = promisify(scrypt);
+const passwordParams = { N: 32768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 };
+const hashPrefix = ['scrypt', passwordParams.N, passwordParams.r, passwordParams.p].join('$');
+
+export function normalizeNickname(value) {
+  const name = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  return /^[a-zA-Zа-яА-ЯёЁ0-9_-]{3,32}$/.test(name) ? name : '';
+}
+
+export function normalizePassword(value) {
+  if (typeof value !== 'string' || !value.isWellFormed()) return '';
+  const password = value.normalize('NFC');
+  const length = [...password].length;
+  return length >= 15 && length <= 128 && password.trim() ? password : '';
+}
+
+export async function hashPassword(password, salt = randomBytes(16).toString('base64url')) {
+  const hash = await deriveKey(password, salt, 32, passwordParams);
+  return [hashPrefix, salt, hash.toString('base64url')].join('$');
+}
+
+export async function verifyPassword(password, storedHash) {
+  // Для незанятого ника выполняем ту же дорогую операцию, что и при неверном пароле.
+  const computed = await hashPassword(password, storedHash?.split('$').at(-2));
+  return !!storedHash && sameToken(computed, storedHash);
+}
 
 export const randomToken = () => randomBytes(32).toString('base64url');
 export const tokenHash = value => createHash('sha256').update(String(value)).digest('hex');

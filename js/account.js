@@ -3,7 +3,8 @@
    X-Account-ID, чтобы смена cookie в другой вкладке не отправила чужие данные. */
 let accountUser = null;
 let accountCsrf = '';
-let accountProviders = { google: false, email: false };
+let accountProviders = { password: false, google: false, email: false };
+let accountRegistering = false;
 let accountAvailable = false;
 let accountReady = false;
 let accountBusy = false;
@@ -75,26 +76,84 @@ function loadAccountMeta() {
 function setAccountStatus(status, message) {
   accountStatus = status; accountMessage = message || ''; renderAccountUi();
 }
+function showAccountPassword(visible) {
+  const type = visible ? 'text' : 'password';
+  document.getElementById('accountPassword').type = type;
+  document.getElementById('accountPasswordRepeat').type = type;
+  document.getElementById('btnShowPassword').textContent = visible ? 'Скрыть' : 'Показать';
+}
+function setAccountPasswordMode(registering) {
+  accountRegistering = registering;
+  const password = document.getElementById('accountPassword');
+  const repeat = document.getElementById('accountPasswordRepeat');
+  password.value = repeat.value = '';
+  password.autocomplete = registering ? 'new-password' : 'current-password';
+  repeat.required = registering;
+  repeat.disabled = !registering;
+  showAccountPassword(false);
+  document.getElementById('accountPasswordError').textContent = '';
+  document.getElementById('btnLoginMode').setAttribute('aria-pressed', String(!registering));
+  document.getElementById('btnRegisterMode').setAttribute('aria-pressed', String(registering));
+  document.getElementById('nicknameHint').classList.toggle('hidden', !registering);
+  document.getElementById('accountRegistration').classList.toggle('hidden', !registering);
+  renderAccountUi();
+}
+function submitAccountPassword(event) {
+  event.preventDefault();
+  if (accountBusy || accountUser || !accountProviders.password) return;
+  const nickname = document.getElementById('accountNickname').value.trim();
+  const password = document.getElementById('accountPassword').value;
+  const error = document.getElementById('accountPasswordError');
+  error.textContent = '';
+  if (accountRegistering && password !== document.getElementById('accountPasswordRepeat').value) {
+    error.textContent = 'Пароли не совпадают.';
+    document.getElementById('accountPasswordRepeat').focus();
+    return;
+  }
+  const route = accountRegistering ? '/api/auth/register' : '/api/auth/login';
+  showAccountPassword(false);
+  runAccountTask(async () => {
+    let result;
+    try {
+      result = await accountRequest(route, { method: 'POST', body: JSON.stringify({ nickname, password }) });
+    } catch (err) {
+      // 401 при входе означает ошибку в реквизитах, а не истечение сессии.
+      error.textContent = err.status ? err.message : 'Не удалось связаться с сервером. Проверьте соединение и повторите попытку.';
+      return;
+    }
+    await acceptAccountSession(result);
+  });
+}
 function renderAccountUi() {
   const button = document.getElementById('btnAccount');
   if (!button) return;
-  button.textContent = accountUser ? 'Аккаунт: ' + accountUser.email : 'Войти и сохранять';
+  const identity = accountUser && (accountUser.email || accountUser.name);
+  button.textContent = accountUser ? 'Аккаунт: ' + identity : 'Войти и сохранять';
   document.getElementById('accountSyncStatus').textContent = accountStatus;
   document.getElementById('accountSyncStatus').title = accountMessage;
   document.getElementById('accountStatusText').textContent = accountStatus;
+  document.getElementById('accountStatusText').classList.toggle('hidden', !accountUser && !accountMessage);
   document.getElementById('accountMessage').textContent = accountMessage;
   document.getElementById('accountIntro').textContent = accountUser
-    ? 'Библиотека этого аккаунта автоматически сохраняется на сервере. На другом устройстве войдите с той же почтой или Google-аккаунтом.'
+    ? 'Библиотека автоматически сохраняется на сервере. Чтобы открыть её на другом устройстве, войдите в тот же аккаунт.'
     : 'Войдите, чтобы сохранять свою библиотеку на сервере и открывать её на других устройствах.';
   document.getElementById('accountLogin').classList.toggle('hidden', !!accountUser);
   document.getElementById('accountSignedIn').classList.toggle('hidden', !accountUser);
-  document.getElementById('accountEmailText').textContent = accountUser ? accountUser.email : '';
+  document.getElementById('accountEmailText').textContent = identity || '';
+  const form = document.getElementById('accountPasswordForm');
+  form.classList.toggle('hidden', !accountAvailable || !accountProviders.password);
+  document.getElementById('btnPasswordSubmit').textContent = accountBusy ? 'Подождите…'
+    : accountRegistering ? 'Зарегистрироваться' : 'Войти';
+  for (const control of form.elements) {
+    control.disabled = accountBusy || (control.id === 'accountPasswordRepeat' && !accountRegistering);
+  }
   const google = document.getElementById('btnAccountGoogle');
   google.disabled = accountBusy || !accountAvailable || !accountProviders.google;
-  google.classList.toggle('hidden', accountAvailable && !accountProviders.google);
-  document.getElementById('accountEmailLogin').classList.toggle('hidden', accountAvailable && !accountProviders.email);
+  google.classList.toggle('hidden', accountRegistering || !accountProviders.google);
+  document.getElementById('accountEmailLogin').classList.toggle('hidden', accountRegistering || !accountProviders.email);
   document.getElementById('accountEmailHint').textContent = accountProviders.google ? 'Или получите код на почту:' : 'Получите код на почту:';
   document.getElementById('btnAccountLinkGoogle').disabled = accountBusy || !accountProviders.google || accountCrossOrigin();
+  document.getElementById('btnAccountLinkGoogle').classList.toggle('hidden', !accountProviders.google || !accountUser?.email || accountCrossOrigin());
   document.getElementById('btnEmailCode').disabled = accountBusy || !accountAvailable || !accountProviders.email;
   document.getElementById('btnEmailVerify').disabled = accountBusy || !accountChallenge;
   document.getElementById('accountCodeRow').classList.toggle('hidden', !accountChallenge);
@@ -110,7 +169,10 @@ function openAccountModal() {
   document.getElementById('accountModal').classList.add('open'); renderAccountUi();
   if (!accountAvailable) setAccountStatus('Локальный режим', 'Сохранение в аккаунте доступно на серверной версии приложения.');
 }
-function closeAccountModal() { document.getElementById('accountModal').classList.remove('open'); }
+function closeAccountModal() {
+  document.getElementById('accountModal').classList.remove('open');
+  setAccountPasswordMode(false);
+}
 
 async function accountRequest(route, options) {
   const headers = new Headers(options && options.headers);
@@ -152,6 +214,10 @@ function activateAccountStorage(user) {
   } finally { accountApplying = false; }
 }
 async function acceptAccountSession(session) {
+  if (session.user) {
+    setAccountPasswordMode(false);
+    document.getElementById('accountNickname').value = '';
+  }
   // Сначала сохраняем старый контекст. Если локальная запись невозможна,
   // данные нельзя молча заменить другим аккаунтом.
   if (!saveState()) throw new Error('Сначала экспортируйте несохранённые локальные данные.');
@@ -161,9 +227,9 @@ async function acceptAccountSession(session) {
   accountCsrf = session.csrf || ''; accountProviders = session.providers; accountAvailable = true;
   accountChallenge = '';
   if (accountUser) await reconcileAccountData();
-  else if (!accountProviders.google && !accountProviders.email) {
+  else if (!accountProviders.password && !accountProviders.google && !accountProviders.email) {
     setAccountStatus('Вход пока не настроен', 'Владелец сервера ещё не подключил способы входа. Пока можно работать локально и экспортировать данные.');
-  } else setAccountStatus('На устройстве', 'Войдите, чтобы автоматически сохранять данные на сервере.');
+  } else setAccountStatus('На устройстве');
 }
 async function applyAccountRemote(remote) {
   const epoch = accountEpoch;
@@ -310,6 +376,16 @@ async function migrateGuestLibrary() {
   });
 }
 function initAccount() {
+  document.getElementById('btnLoginMode').addEventListener('click', () => {
+    if (accountRegistering) setAccountPasswordMode(false);
+  });
+  document.getElementById('btnRegisterMode').addEventListener('click', () => {
+    if (!accountRegistering) setAccountPasswordMode(true);
+  });
+  document.getElementById('btnShowPassword').addEventListener('click', () => {
+    showAccountPassword(document.getElementById('accountPassword').type === 'password');
+  });
+  document.getElementById('accountPasswordForm').addEventListener('submit', submitAccountPassword);
   document.getElementById('btnAccount').addEventListener('click', openAccountModal);
   document.getElementById('btnCloseAccount').addEventListener('click', closeAccountModal);
   document.getElementById('btnAccountGoogle').addEventListener('click', () => runAccountTask(() => startAccountGoogleLogin(false)));

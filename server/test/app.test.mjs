@@ -11,7 +11,7 @@ function data(name = 'База') {
 }
 async function fixture(t, options = {}) {
   const config = readConfig({ PUBLIC_URL: 'http://localhost:8080', SESSION_SECRET: 'test-secret-longer-than-32-characters',
-    SMTP_HOST: 'mail.example.test', SMTP_FROM: 'login@example.test', GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
+    ...(!options.passwordOnly && { SMTP_HOST: 'mail.example.test', SMTP_FROM: 'login@example.test', GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret' }),
     FRONTEND_URL: options.frontendUrl || '' });
   const db = openStore(':memory:'); let timestamp = Date.now(), claims = { sub: 'google-one', email: 'google@gmail.com', email_verified: true, name: 'Google' };
   const mail = [], tokens = [];
@@ -39,6 +39,73 @@ async function fixture(t, options = {}) {
   }
   return { request, login, db, mail, tokens, config, advance: ms => { timestamp += ms; }, setClaims: value => { claims = value; } };
 }
+
+test('nickname works without Google or mail and the second device opens the same library', async t => {
+  const f = await fixture(t, { passwordOnly: true, frontendUrl: 'https://molostov-a.github.io/dance-sequence-builder/' });
+  assert.deepEqual((await f.request('/api/session')).body.providers, { password: true, email: false, google: false });
+  const password = 'Тест с пробелами и ё ';
+  const body = { nickname: '  Ёжик_1  ', password };
+  const register = await f.request('/api/auth/register', { method: 'POST', body });
+  assert.equal(register.status, 200);
+  assert.deepEqual(register.body.user, { id: register.body.user.id, name: 'Ёжик_1', email: null });
+  const login = { ...register.body, cookie: register.headers.getSetCookie()[0].split(';')[0] };
+  assert.deepEqual((await f.request('/api/session', { login })).body.user, login.user);
+  assert.equal((await f.request('/api/data', { method: 'PUT', login, body: { revision: 0, data: data('Тест') } })).status, 200);
+  const second = await f.request('/api/auth/login', { method: 'POST', headers: { Origin: f.config.frontendOrigin },
+    body: { nickname: 'ёжик_1', password } });
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.body.user, login.user);
+  assert.ok(second.body.accessToken);
+  const headers = { Authorization: 'Bearer ' + second.body.accessToken, 'X-Account-ID': login.user.id, Origin: f.config.frontendOrigin };
+  assert.equal((await f.request('/api/data', { headers })).body.data.movements[0].name, 'Тест');
+  const other = await f.request('/api/auth/register', { method: 'POST', body: { nickname: 'Other', password } });
+  assert.equal(other.status, 200);
+  assert.equal((await f.request('/api/data', { login: { ...other.body, cookie: other.headers.getSetCookie()[0].split(';')[0] } })).body.data, null);
+  const hashes = f.db.prepare('SELECT password_hash FROM password_logins').all();
+  assert.notEqual(hashes[0].password_hash, hashes[1].password_hash);
+  for (const { password_hash: hash } of hashes) {
+    assert.match(hash, /^scrypt\$/);
+    assert.ok(!hash.includes(password) && !register.text.includes(hash) && !second.text.includes(hash));
+  }
+  assert.equal(f.mail.length, 0);
+});
+
+test('concurrent registrations cannot duplicate a nickname or attach it to an email user', async t => {
+  const f = await fixture(t), emailLogin = await f.login('dancer@example.com');
+  const password = 'Временная фраза 1';
+  const results = await Promise.all(['Dancer', 'dAncer'].map(nickname =>
+    f.request('/api/auth/register', { method: 'POST', body: { nickname, password } })));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.notEqual(results.find(r => r.status === 200).body.user.id, emailLogin.user.id);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM users').get().n, 2);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM password_logins').get().n, 1);
+  const wrong = await f.request('/api/auth/login', { method: 'POST', body: { nickname: 'dancer', password: password + '!' } });
+  const missing = await f.request('/api/auth/login', { method: 'POST', body: { nickname: 'other', password } });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.headers.has('set-cookie'), false);
+  assert.deepEqual(wrong.body, missing.body);
+});
+
+test('nickname and password limits, origin checks and throttling', async t => {
+  const f = await fixture(t), password = 'Танцевальная фраза';
+  const post = (nickname, value = password, headers = {}) =>
+    f.request('/api/auth/register', { method: 'POST', body: { nickname, password: value }, headers });
+  assert.equal((await post('Valid', password, { Origin: 'https://evil.test' })).status, 403);
+  for (const nick of ['аб', 'а'.repeat(33), 'два слова', 'a@b', null]) assert.equal((await post(nick)).status, 400);
+  for (const value of ['короткий', ' '.repeat(15), '🙂'.repeat(129), 42, null]) assert.equal((await post('Имя', value)).status, 400);
+  assert.equal((await post('Имя')).status, 429);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM users').get().n, 0);
+  f.advance(600001);
+  assert.equal((await post('Имя')).status, 200);
+  const login = () => f.request('/api/auth/login', { method: 'POST', body: { nickname: 'имя', password } });
+  for (let i = 0; i < 10; i++) {
+    const wrong = await f.request('/api/auth/login', { method: 'POST', body: { nickname: 'ИМЯ', password: password + '1' } });
+    assert.equal(wrong.status, 401);
+  }
+  assert.equal((await login()).status, 429);
+  f.advance(600001);
+  assert.equal((await login()).status, 200);
+});
 
 test('authentication: email OTP, HttpOnly cookie, session, logout and replay protection', async t => {
   const f = await fixture(t);

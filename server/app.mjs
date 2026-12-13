@@ -3,10 +3,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { openStore, consumeRate, saveDocument } from './store.mjs';
+import { openStore, consumeRate, saveDocument, createPasswordUser } from './store.mjs';
 import { validateDocument } from './validation.mjs';
 import { randomToken, tokenHash, sameToken, normalizeEmail, validEmail, codeHash, makeCode,
-  findOrCreateEmailUser, googleUser, createMailer, createGoogleVerifier } from './auth.mjs';
+  findOrCreateEmailUser, googleUser, createMailer, createGoogleVerifier,
+  normalizeNickname, normalizePassword, hashPassword, verifyPassword } from './auth.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (status, message, code) => Object.assign(new Error(message), { status, code });
@@ -56,7 +57,7 @@ async function readJson(req, limit) {
 export async function createApp(config, dependencies = {}) {
   const db = dependencies.db || openStore(config.database);
   const now = dependencies.now || Date.now;
-  const providers = { google: !!(config.googleClientId && config.googleClientSecret), email: !!(config.smtpHost && config.smtpFrom) };
+  const providers = { password: true, google: !!(config.googleClientId && config.googleClientSecret), email: !!(config.smtpHost && config.smtpFrom) };
   const sendCode = dependencies.sendCode || (providers.email ? await createMailer(config) : null);
   const verifyGoogle = dependencies.verifyGoogle || (providers.google ? await createGoogleVerifier(config) : null);
   const googleFetch = dependencies.googleFetch || fetch;
@@ -94,6 +95,39 @@ export async function createApp(config, dependencies = {}) {
     return tokenHash(ip || 'unknown');
   }
 
+  let pendingPasswords = 0;
+  async function authenticatePassword(req, registering) {
+    rate((registering ? 'register-ip:' : 'login-ip:') + ipKey(req), registering ? 10 : 60);
+    const input = await readJson(req, 2048);
+    const name = normalizeNickname(input.nickname), password = normalizePassword(input.password);
+    const key = name.toLowerCase();
+    const invalid = () => fail(401, 'Неверный ник или пароль.', 'invalid_credentials');
+    if (registering) {
+      if (!name) throw fail(400, 'Ник должен содержать от 3 до 32 символов. Используйте русские или латинские буквы, цифры, дефис и подчёркивание.');
+      if (!password) throw fail(400, 'Введите пароль длиной от 15 до 128 символов.');
+      if (password.toLowerCase() === key || /^(.)\1+$/u.test(password)) throw fail(400, 'Придумайте более надёжный пароль.');
+    } else if (!name || !password) throw invalid();
+
+    // Ограничиваем число одновременных scrypt и очередь задач на VPS.
+    if (pendingPasswords >= 4) throw fail(429, 'Сервер занят. Попробуйте чуть позже.');
+    pendingPasswords++;
+    try {
+      if (registering) {
+        const user = { id: randomUUID(), name, email: null };
+        const hash = await hashPassword(password);
+        if (!createPasswordUser(db, user, key, hash, now())) throw fail(409, 'Этот ник уже занят.', 'nickname_taken');
+        return user;
+      }
+      const limit = 'login-name:' + tokenHash(key);
+      rate(limit, 10);
+      const user = db.prepare(`SELECT u.id,u.name,u.email,p.password_hash FROM password_logins p
+        JOIN users u ON u.id=p.user_id WHERE p.nickname_key=?`).get(key);
+      if (!await verifyPassword(password, user?.password_hash)) throw invalid();
+      db.prepare('DELETE FROM rate_limits WHERE key=?').run(limit);
+      return user;
+    } finally { pendingPasswords--; }
+  }
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -122,6 +156,10 @@ export async function createApp(config, dependencies = {}) {
           const current = session(req);
           json(res, 200, { user: current ? { id: current.user_id, email: current.email, name: current.name } : null,
             csrf: current?.csrf || null, providers }); return;
+        }
+        if (req.method === 'POST' && ['/api/auth/register', '/api/auth/login'].includes(url.pathname)) {
+          const user = await authenticatePassword(req, url.pathname === '/api/auth/register');
+          json(res, 200, newSession(req, res, user)); return;
         }
         if (req.method === 'POST' && url.pathname === '/api/auth/email/start') {
           if (!providers.email) throw fail(503, 'Вход по почте пока не настроен.');
